@@ -18,6 +18,9 @@
     "url": "git+https://github.com/Tech-7-AI-Systems/n8n-nodes-deploywizard.git"
   },
   "main": "index.js",
+  "publishConfig": {
+    "access": "public"
+  },
   "files": [
     "dist"
   ],
