@@ -48,7 +48,7 @@ Replying with **Send Text** in the trigger's conversation goes to the group. It 
 | Field | Value |
 | --- | --- |
 | API Key | Your DeployWizard API key (starts with `dw_live_`), from the dashboard |
-| Base URL | `https://api.deploywizard.io` for DeployWizard cloud, or your own address if you self-host |
+| Base URL | `https://api.deploywizard.app` for DeployWizard cloud, or your own address if you self-host |
 
 ## Install
 
