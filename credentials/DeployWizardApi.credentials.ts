@@ -23,7 +23,7 @@ export class DeployWizardApi implements ICredentialType {
       displayName: 'Base URL',
       name: 'baseUrl',
       type: 'string',
-      default: 'https://api.deploywizard.io',
+      default: 'https://api.deploywizard.app',
       required: true,
       description: 'Leave as is for DeployWizard cloud. If you run DeployWizard yourself, use its address, e.g. http://localhost:8787',
     },
