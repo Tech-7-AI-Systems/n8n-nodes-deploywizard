@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from 'crypto';
 import {
+  NodeApiError,
   NodeConnectionTypes,
   type IDataObject,
   type IHookFunctions,
@@ -8,6 +9,7 @@ import {
   type INodeTypeDescription,
   type IWebhookFunctions,
   type IWebhookResponseData,
+  type JsonObject,
 } from 'n8n-workflow';
 import { CREDENTIAL, channelOptions, dwRequest, withShortcuts } from './GenericFunctions';
 
@@ -16,6 +18,30 @@ const MAX_AGE_S = 300;
 
 /** The URL n8n wants events on: its test URL while you listen, its production URL while published. */
 const targetUrl = async (ctx: IHookFunctions): Promise<string> => ctx.getNodeWebhookUrl('default') as string;
+
+/** From Additional Options when added there, else the value saved by 0.1.0 (true by default). */
+function pauseDuringHandoff(ctx: IHookFunctions): boolean {
+  const added = ctx.getNodeParameter('additionalOptions', {}) as IDataObject;
+  return (added.pauseDuringHandoff ?? ctx.getNodeParameter('pauseDuringHandoff', true)) as boolean;
+}
+
+/**
+ * Removes the stored subscription. A 404 means it is already gone. Any other error is thrown with the ID and
+ * secret still stored, so the subscription isn't left running with nothing pointing to it.
+ */
+async function removeSubscription(ctx: IHookFunctions): Promise<void> {
+  const data = ctx.getWorkflowStaticData('node');
+  try {
+    await dwRequest.call(ctx, 'DELETE', `/v1/webhook-subscriptions/${data.subscriptionId}`);
+  } catch (error) {
+    const failure = new NodeApiError(ctx.getNode(), error as JsonObject);
+    if (failure.httpCode !== '404') throw failure;
+  }
+  delete data.subscriptionId;
+  delete data.secret;
+}
+
+const sameItems = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
 
 export class DeployWizardTrigger implements INodeType {
   description: INodeTypeDescription = {
@@ -38,6 +64,7 @@ export class DeployWizardTrigger implements INodeType {
         type: 'options',
         typeOptions: { loadOptionsMethod: 'getChannelsWithAll' },
         default: '__all__',
+        required: true,
         description:
           'Which WhatsApp number to listen to. Choose from the list, or specify an ID using an <a href="https://docs.n8n.io/code/expressions/">expression</a>.',
       },
@@ -67,17 +94,11 @@ export class DeployWizardTrigger implements INodeType {
         ],
       },
       {
-        displayName: 'Pause While a Person Handles the Chat',
-        name: 'pauseDuringHandoff',
-        type: 'boolean',
-        default: true,
-        description: "Whether to stop receiving a chat's messages while it's handed off to a person. Keep on for AI agents; turn off for logging or CRM workflows.",
-      },
-      {
         displayName: 'WhatsApp Groups',
         name: 'groups',
         type: 'options',
         default: 'off',
+        required: true,
         options: [
           { name: 'All Messages', value: 'all', description: 'Everything said in groups the number is in' },
           { name: 'Off', value: 'off', description: 'Only one-to-one chats' },
@@ -85,6 +106,24 @@ export class DeployWizardTrigger implements INodeType {
         ],
         description: 'Which group messages start this workflow',
       },
+      {
+        displayName: 'Additional Options',
+        name: 'additionalOptions',
+        type: 'collection',
+        placeholder: 'Add Option',
+        default: {},
+        options: [
+          {
+            displayName: 'Pause While a Person Handles the Chat',
+            name: 'pauseDuringHandoff',
+            type: 'boolean',
+            default: true,
+            description: "Whether to stop receiving a chat's messages while it's handed off to a person. On unless you add this option; turn it off for logging or CRM workflows.",
+          },
+        ],
+      },
+      // At the top level in 0.1.0. n8n drops saved values of undeclared fields, so it stays declared for those workflows.
+      { displayName: 'Pause During Handoff', name: 'pauseDuringHandoff', type: 'hidden', default: true },
     ],
   };
 
@@ -104,17 +143,22 @@ export class DeployWizardTrigger implements INodeType {
         const url = await targetUrl(this);
         const res = await dwRequest.call(this, 'GET', '/v1/webhook-subscriptions');
         const groups = this.getNodeParameter('groups', 'off') as string;
+        const events = this.getNodeParameter('events', []) as string[];
+        const channelId = this.getNodeParameter('channelId', '__all__') as string;
+        const channels = channelId && channelId !== '__all__' ? [channelId] : [];
+        const pause = pauseDuringHandoff(this);
         const found = (res.data as IDataObject[]).some(
-          (s) => s.id === data.subscriptionId && s.status === 'active' && s.url === url && (s.groups ?? 'off') === groups,
+          (s) =>
+            s.id === data.subscriptionId &&
+            s.status === 'active' &&
+            s.url === url &&
+            (s.groups ?? 'off') === groups &&
+            (s.pause_during_handoff ?? true) === pause &&
+            sameItems((s.events ?? []) as string[], events) &&
+            sameItems((s.channel_ids ?? []) as string[], channels),
         );
         // A changed setting means a new endpoint: remove the old one so it stops receiving.
-        if (!found && data.subscriptionId) {
-          await dwRequest.call(this, 'DELETE', `/v1/webhook-subscriptions/${data.subscriptionId}`).catch(() => undefined);
-        }
-        if (!found) {
-          delete data.subscriptionId;
-          delete data.secret;
-        }
+        if (!found) await removeSubscription(this);
         return found;
       },
 
@@ -123,7 +167,7 @@ export class DeployWizardTrigger implements INodeType {
         const body: IDataObject = {
           url: await targetUrl(this),
           events: this.getNodeParameter('events') as string[],
-          pause_during_handoff: this.getNodeParameter('pauseDuringHandoff', true) as boolean,
+          pause_during_handoff: pauseDuringHandoff(this),
           groups: this.getNodeParameter('groups', 'off') as string,
           ...(channelId && channelId !== '__all__' ? { channel_ids: [channelId] } : {}),
         };
@@ -135,17 +179,14 @@ export class DeployWizardTrigger implements INodeType {
       },
 
       async delete(this: IHookFunctions): Promise<boolean> {
-        const data = this.getWorkflowStaticData('node');
-        if (data.subscriptionId) {
-          try {
-            await dwRequest.call(this, 'DELETE', `/v1/webhook-subscriptions/${data.subscriptionId}`);
-          } catch (error) {
-            // Usually already gone on the DeployWizard side; nothing left to clean up.
-            this.logger.debug('DeployWizard: could not remove webhook subscription', { error: (error as Error).message });
-          }
+        if (!this.getWorkflowStaticData('node').subscriptionId) return true;
+        try {
+          await removeSubscription(this);
+        } catch (error) {
+          // Don't block deactivation. The ID stays stored, so activating again reuses or removes the subscription.
+          this.logger.warn('DeployWizard: could not remove webhook subscription', { error: (error as Error).message });
+          return false;
         }
-        delete data.subscriptionId;
-        delete data.secret;
         return true;
       },
     },

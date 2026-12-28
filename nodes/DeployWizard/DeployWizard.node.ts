@@ -69,6 +69,28 @@ const sendOptions: INodeProperties = {
   displayOptions: onMessage(sendOps),
   options: [
     {
+      displayName: 'Address',
+      name: 'address',
+      type: 'string',
+      displayOptions: { show: { '/operation': ['sendLocation'] } },
+      default: '',
+    },
+    {
+      displayName: 'Caption',
+      name: 'caption',
+      type: 'string',
+      displayOptions: { show: { '/operation': ['sendMedia'], '/mediaType': ['image', 'video', 'document'] } },
+      default: '',
+    },
+    {
+      displayName: 'File Name',
+      name: 'fileName',
+      type: 'string',
+      displayOptions: { show: { '/operation': ['sendMedia'], '/mediaType': ['document'] } },
+      default: '',
+      placeholder: 'invoice.pdf',
+    },
+    {
       displayName: 'Idempotency Key',
       name: 'idempotencyKey',
       type: 'string',
@@ -81,6 +103,13 @@ const sendOptions: INodeProperties = {
       type: 'boolean',
       default: false,
       description: 'Whether to @tag the person whose message is quoted, so they get notified. Text messages in groups only.',
+    },
+    {
+      displayName: 'Place Name',
+      name: 'placeName',
+      type: 'string',
+      displayOptions: { show: { '/operation': ['sendLocation'] } },
+      default: '',
     },
     {
       displayName: 'Quote the Question (Groups)',
@@ -97,6 +126,14 @@ const sendOptions: INodeProperties = {
       description: 'Quote this message (a msg_… ID), e.g. {{ $JSON.message_id }}',
     },
     {
+      displayName: 'Send as Voice Note',
+      name: 'voice',
+      type: 'boolean',
+      displayOptions: { show: { '/operation': ['sendMedia'], '/mediaType': ['audio'] } },
+      default: true,
+      description: 'Whether to send as a voice note (converted to WhatsApp format) rather than an audio file. On unless you add this option and turn it off.',
+    },
+    {
       displayName: 'Show Typing First (Ms)',
       name: 'typingMs',
       type: 'number',
@@ -106,6 +143,122 @@ const sendOptions: INodeProperties = {
     },
   ],
 };
+
+const conversationOption = (operation: string) => ({ show: { '/operation': [operation] } });
+
+const additionalFields: INodeProperties[] = [
+  {
+    displayName: 'Additional Fields',
+    name: 'additionalFields',
+    type: 'collection',
+    placeholder: 'Add Field',
+    default: {},
+    displayOptions: onMessage(['react']),
+    options: [
+      {
+        displayName: 'Emoji',
+        name: 'emoji',
+        type: 'string',
+        default: '👍',
+        description: 'The reaction to send (👍 if not added). Leave empty to remove your reaction.',
+      },
+    ],
+  },
+  {
+    displayName: 'Additional Fields',
+    name: 'additionalFields',
+    type: 'collection',
+    placeholder: 'Add Field',
+    default: {},
+    displayOptions: { show: { resource: ['conversation'], operation: ['handoff', 'history', 'release'] } },
+    options: [
+      {
+        displayName: 'Message to Customer',
+        name: 'handoffMessage',
+        type: 'string',
+        displayOptions: conversationOption('handoff'),
+        default: '',
+        placeholder: 'Connecting you to a team member. They will reply here shortly.',
+        description: 'Replaces the default message. Not sent if Tell the Customer is off.',
+      },
+      {
+        displayName: 'Messages',
+        name: 'historyLimit',
+        type: 'number',
+        typeOptions: { minValue: 1, maxValue: 100 },
+        displayOptions: conversationOption('history'),
+        default: 20,
+        description: 'How many of the most recent messages to return (1–100)',
+      },
+      {
+        displayName: 'Note for the Agent',
+        name: 'agentNote',
+        type: 'string',
+        typeOptions: { rows: 3 },
+        displayOptions: conversationOption('release'),
+        default: '',
+        description: 'What the person did or decided. Saved in the conversation history as a staff note, where the agent reads it.',
+      },
+      {
+        displayName: 'Reason',
+        name: 'handoffReason',
+        type: 'string',
+        displayOptions: conversationOption('handoff'),
+        default: '',
+        placeholder: 'Customer wants a refund',
+        description: 'Why a person is needed. Shown to whoever picks it up.',
+      },
+      {
+        displayName: 'Summary for the Person',
+        name: 'handoffSummary',
+        type: 'string',
+        typeOptions: { rows: 3 },
+        displayOptions: conversationOption('handoff'),
+        default: '',
+        description: 'What the agent learned so far, so the customer does not have to repeat themselves',
+      },
+      {
+        displayName: 'Tell the Customer',
+        name: 'notifyCustomer',
+        type: 'boolean',
+        displayOptions: conversationOption('handoff'),
+        default: true,
+        description: 'Whether to send the customer a message that a person will reply. On unless you add this field and turn it off.',
+      },
+    ],
+  },
+];
+
+/**
+ * In 0.1.0 these optional fields were at the top level. n8n drops saved values of fields a node no longer
+ * declares, so they stay declared as hidden: workflows built with 0.1.0 keep working as they were set up.
+ */
+const LEGACY_DEFAULTS = {
+  caption: '',
+  fileName: '',
+  voice: true,
+  placeName: '',
+  address: '',
+  emoji: '👍',
+  handoffReason: '',
+  handoffSummary: '',
+  notifyCustomer: true,
+  handoffMessage: '',
+  historyLimit: 20,
+  agentNote: '',
+};
+const legacyFields: INodeProperties[] = Object.entries(LEGACY_DEFAULTS).map(([name, value]) => ({
+  displayName: name,
+  name,
+  type: 'hidden',
+  default: value,
+}));
+
+/** An optional field: from its collection when added there, else the value saved by 0.1.0, else the default. */
+function optional<K extends keyof typeof LEGACY_DEFAULTS>(ctx: IExecuteFunctions, i: number, collection: 'options' | 'additionalFields', name: K): (typeof LEGACY_DEFAULTS)[K] {
+  const added = ctx.getNodeParameter(collection, i, {}) as IDataObject;
+  return (name in added ? added[name] : ctx.getNodeParameter(name, i, LEGACY_DEFAULTS[name])) as (typeof LEGACY_DEFAULTS)[K];
+}
 
 export class DeployWizard implements INodeType {
   description: INodeTypeDescription = {
@@ -218,6 +371,7 @@ export class DeployWizard implements INodeType {
           { name: 'Audio / Voice Note', value: 'audio' },
         ],
         default: 'image',
+        required: true,
       },
       {
         displayName: 'Source',
@@ -229,6 +383,7 @@ export class DeployWizard implements INodeType {
           { name: 'Binary File From Previous Node', value: 'binary' },
         ],
         default: 'url',
+        required: true,
       },
       {
         displayName: 'File URL',
@@ -246,29 +401,6 @@ export class DeployWizard implements INodeType {
         displayOptions: { show: { resource: ['message'], operation: ['sendMedia'], mediaSource: ['binary'] } },
         default: 'data',
         required: true,
-      },
-      {
-        displayName: 'Caption',
-        name: 'caption',
-        type: 'string',
-        displayOptions: { show: { resource: ['message'], operation: ['sendMedia'], mediaType: ['image', 'video', 'document'] } },
-        default: '',
-      },
-      {
-        displayName: 'File Name',
-        name: 'fileName',
-        type: 'string',
-        displayOptions: { show: { resource: ['message'], operation: ['sendMedia'], mediaType: ['document'] } },
-        default: '',
-        placeholder: 'invoice.pdf',
-      },
-      {
-        displayName: 'Send as Voice Note',
-        name: 'voice',
-        type: 'boolean',
-        displayOptions: { show: { resource: ['message'], operation: ['sendMedia'], mediaType: ['audio'] } },
-        default: true,
-        description: 'Whether to send as a voice note (converted to WhatsApp format) rather than an audio file',
       },
 
       // Send Location
@@ -290,20 +422,6 @@ export class DeployWizard implements INodeType {
         default: 0,
         required: true,
       },
-      {
-        displayName: 'Place Name',
-        name: 'placeName',
-        type: 'string',
-        displayOptions: onMessage(['sendLocation']),
-        default: '',
-      },
-      {
-        displayName: 'Address',
-        name: 'address',
-        type: 'string',
-        displayOptions: onMessage(['sendLocation']),
-        default: '',
-      },
 
       sendOptions,
 
@@ -316,14 +434,6 @@ export class DeployWizard implements INodeType {
         default: '={{ $json.message_id }}',
         required: true,
       },
-      {
-        displayName: 'Emoji',
-        name: 'emoji',
-        type: 'string',
-        displayOptions: onMessage(['react']),
-        default: '👍',
-        description: 'Leave empty to remove your reaction',
-      },
 
       // Conversation
       {
@@ -335,59 +445,6 @@ export class DeployWizard implements INodeType {
         required: true,
       },
       {
-        displayName: 'Reason',
-        name: 'handoffReason',
-        type: 'string',
-        displayOptions: { show: { resource: ['conversation'], operation: ['handoff'] } },
-        default: '',
-        placeholder: 'Customer wants a refund',
-        description: 'Why a person is needed. Shown to whoever picks it up.',
-      },
-      {
-        displayName: 'Summary for the Person',
-        name: 'handoffSummary',
-        type: 'string',
-        typeOptions: { rows: 3 },
-        displayOptions: { show: { resource: ['conversation'], operation: ['handoff'] } },
-        default: '',
-        description: 'What the agent learned so far, so the customer does not have to repeat themselves',
-      },
-      {
-        displayName: 'Tell the Customer',
-        name: 'notifyCustomer',
-        type: 'boolean',
-        displayOptions: { show: { resource: ['conversation'], operation: ['handoff'] } },
-        default: true,
-        description: 'Whether to send the customer a message that a person will reply',
-      },
-      {
-        displayName: 'Message to Customer',
-        name: 'handoffMessage',
-        type: 'string',
-        displayOptions: { show: { resource: ['conversation'], operation: ['handoff'], notifyCustomer: [true] } },
-        default: '',
-        placeholder: 'Connecting you to a team member. They will reply here shortly.',
-        description: 'Leave empty for the default message',
-      },
-      {
-        displayName: 'Messages',
-        name: 'historyLimit',
-        type: 'number',
-        typeOptions: { minValue: 1, maxValue: 100 },
-        displayOptions: { show: { resource: ['conversation'], operation: ['history'] } },
-        default: 20,
-        description: 'How many of the most recent messages to return (1–100)',
-      },
-      {
-        displayName: 'Note for the Agent',
-        name: 'agentNote',
-        type: 'string',
-        typeOptions: { rows: 3 },
-        displayOptions: { show: { resource: ['conversation'], operation: ['release'] } },
-        default: '',
-        description: 'What the person did or decided. Saved in the conversation history as a staff note, where the agent reads it.',
-      },
-      {
         displayName: 'Typing',
         name: 'typingState',
         type: 'options',
@@ -397,6 +454,7 @@ export class DeployWizard implements INodeType {
           { name: 'Off', value: 'off' },
         ],
         default: 'on',
+        required: true,
       },
 
       // Channel
@@ -419,6 +477,9 @@ export class DeployWizard implements INodeType {
         required: true,
         description: 'Choose from the list, or specify an ID using an <a href="https://docs.n8n.io/code/expressions/">expression</a>',
       },
+
+      ...additionalFields,
+      ...legacyFields,
     ],
   };
 
@@ -448,7 +509,7 @@ export class DeployWizard implements INodeType {
           result = { ok: true, message_id: id };
         } else if (resource === 'message' && operation === 'react') {
           const id = this.getNodeParameter('messageId', i) as string;
-          result = await dwRequest.call(this, 'POST', `/v1/messages/${encodeURIComponent(id)}/reaction`, { emoji: this.getNodeParameter('emoji', i, '') as string });
+          result = await dwRequest.call(this, 'POST', `/v1/messages/${encodeURIComponent(id)}/reaction`, { emoji: optional(this, i, 'additionalFields', 'emoji') });
         } else if (resource === 'channel' && operation === 'checkNumber') {
           const ch = this.getNodeParameter('channelId', i) as string;
           const phone = this.getNodeParameter('checkPhone', i) as string;
@@ -461,20 +522,20 @@ export class DeployWizard implements INodeType {
           result = await dwRequest.call(this, 'POST', `/v1/conversations/${encodeURIComponent(id)}/typing`, { state });
         } else if (resource === 'conversation' && operation === 'handoff') {
           const id = this.getNodeParameter('conversationId', i) as string;
-          const notify = this.getNodeParameter('notifyCustomer', i, true) as boolean;
+          const notify = optional(this, i, 'additionalFields', 'notifyCustomer');
           const body: IDataObject = { notify_customer: notify };
           for (const [param, key] of [['handoffReason', 'reason'], ['handoffSummary', 'summary'], ['handoffMessage', 'message']] as const) {
-            const v = this.getNodeParameter(param, i, '') as string;
-            if (v) body[key] = v;
+            const v = optional(this, i, 'additionalFields', param);
+            if (v && (notify || param !== 'handoffMessage')) body[key] = v;
           }
           result = await dwRequest.call(this, 'POST', `/v1/conversations/${encodeURIComponent(id)}/handoff`, body);
         } else if (resource === 'conversation' && operation === 'release') {
           const id = this.getNodeParameter('conversationId', i) as string;
-          const note = this.getNodeParameter('agentNote', i, '') as string;
+          const note = optional(this, i, 'additionalFields', 'agentNote');
           result = await dwRequest.call(this, 'POST', `/v1/conversations/${encodeURIComponent(id)}/release`, note ? { note } : {});
         } else if (resource === 'conversation' && operation === 'history') {
           const id = this.getNodeParameter('conversationId', i) as string;
-          const limit = this.getNodeParameter('historyLimit', i, 20) as number;
+          const limit = optional(this, i, 'additionalFields', 'historyLimit');
           result = await dwRequest.call(this, 'GET', `/v1/conversations/${encodeURIComponent(id)}/history`, undefined, { qs: { limit } });
         } else if (resource === 'conversation' && operation === 'get') {
           result = await dwRequest.call(this, 'GET', `/v1/conversations/${encodeURIComponent(this.getNodeParameter('conversationId', i) as string)}`);
@@ -525,8 +586,8 @@ async function sendMessage(this: IExecuteFunctions, i: number, operation: string
     body.text = { body: this.getNodeParameter('text', i) as string };
   } else if (operation === 'sendLocation') {
     body.type = 'location';
-    const name = this.getNodeParameter('placeName', i, '') as string;
-    const address = this.getNodeParameter('address', i, '') as string;
+    const name = optional(this, i, 'options', 'placeName');
+    const address = optional(this, i, 'options', 'address');
     body.location = {
       latitude: this.getNodeParameter('latitude', i) as number,
       longitude: this.getNodeParameter('longitude', i) as number,
@@ -553,13 +614,13 @@ async function sendMessage(this: IExecuteFunctions, i: number, operation: string
       if (meta.fileName) media.filename = meta.fileName;
     }
     if (type === 'audio') {
-      media.voice = this.getNodeParameter('voice', i) as boolean;
+      media.voice = optional(this, i, 'options', 'voice');
     } else {
-      const caption = this.getNodeParameter('caption', i, '') as string;
+      const caption = optional(this, i, 'options', 'caption');
       if (caption) media.caption = caption;
     }
     if (type === 'document') {
-      const fileName = this.getNodeParameter('fileName', i, '') as string;
+      const fileName = optional(this, i, 'options', 'fileName');
       if (fileName) media.filename = fileName;
     }
     body.type = type;

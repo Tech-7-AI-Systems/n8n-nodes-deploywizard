@@ -1,6 +1,6 @@
 {
   "name": "n8n-nodes-deploywizard",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "n8n nodes for DeployWizard: receive and send WhatsApp messages through one API.",
   "license": "MIT",
   "homepage": "https://github.com/Tech-7-AI-Systems/n8n-nodes-deploywizard",

@@ -13,11 +13,14 @@ const creds = { apiKey: 'dw_live_x', baseUrl: 'http://localhost:8787/' };
 
 function mockContext({ params = {}, items = [{ json: {} }], responses = {}, binary, staticData = {}, body, headers = {}, rawBody } = {}) {
   const calls = [];
+  const logged = [];
   let responded = null;
   const ctx = {
     calls,
     staticData,
     get responded() { return responded; },
+    logged,
+    logger: { warn: (m) => logged.push(m), debug: () => {} },
     getNode: () => ({ name: 'DeployWizard', type: 'deployWizard', typeVersion: 1, parameters: {} }),
     getCredentials: async () => creds,
     // Execute functions pass (name, itemIndex, fallback); hook functions pass (name, fallback).
@@ -36,6 +39,7 @@ function mockContext({ params = {}, items = [{ json: {} }], responses = {}, bina
         calls.push(options);
         const key = `${options.method} ${options.url.replace('http://localhost:8787', '')}`;
         const match = Object.entries(responses).find(([k]) => key.startsWith(k));
+        if (match?.[1] instanceof Error) throw match[1];
         return match ? match[1] : { ok: true };
       },
       returnJsonArray: (arr) => arr.map((json) => ({ json })),
@@ -308,4 +312,71 @@ test('Sandbox: listed last with a clear name, and trigger output says a message 
   const out = withShortcuts({ type: 'message.received', channel: { id: 'chn_sb', test: true }, message: { id: 'm', type: 'text', text: { body: 'hi' } } });
   assert.equal(out.sandbox, true);
   assert.equal(withShortcuts({ type: 'message.received', channel: { id: 'chn_real', test: false } }).sandbox, false);
+});
+
+const httpError = (status) => Object.assign(new Error(`Request failed with status code ${status}`), { response: { status, data: { error: { code: 'x', message: `HTTP ${status}` } } } });
+const existing = { id: 'whs_1', status: 'active', url: 'http://localhost:5678/webhook/abc/webhook', events: ['message.received'], channel_ids: null, pause_during_handoff: true, groups: 'off' };
+
+test('trigger cleanup: a subscription that is already gone (404) is forgotten', async () => {
+  const hooks = new DeployWizardTrigger().webhookMethods.default;
+  for (const run of ['checkExists', 'delete']) {
+    const ctx = mockContext({ staticData: { subscriptionId: 'whs_1', secret: 's' }, responses: { 'GET /v1/webhook-subscriptions': { data: [] }, 'DELETE /v1/webhook-subscriptions/whs_1': httpError(404) } });
+    assert.equal(await hooks[run].call(ctx), run === 'delete');
+    assert.deepEqual(ctx.staticData, {});
+  }
+});
+
+test('trigger cleanup: any other failure keeps the ID and secret so it can be retried', async () => {
+  const hooks = new DeployWizardTrigger().webhookMethods.default;
+  const network = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+  for (const error of [httpError(401), httpError(500), network]) {
+    const opts = () => ({ params: { events: ['message.received'], groups: 'all' }, staticData: { subscriptionId: 'whs_1', secret: 's' }, responses: { 'GET /v1/webhook-subscriptions': { data: [existing] }, 'DELETE /v1/webhook-subscriptions/whs_1': error } });
+    const check = mockContext(opts());
+    await assert.rejects(hooks.checkExists.call(check));
+    assert.deepEqual(check.staticData, { subscriptionId: 'whs_1', secret: 's' });
+
+    const del = mockContext(opts());
+    assert.equal(await hooks.delete.call(del), false, 'deactivating is not blocked');
+    assert.equal(del.logged.length, 1);
+    assert.deepEqual(del.staticData, { subscriptionId: 'whs_1', secret: 's' });
+  }
+});
+
+test('trigger: a kept subscription is reused only if every setting still matches', async () => {
+  const hooks = new DeployWizardTrigger().webhookMethods.default;
+  const same = { channelId: '__all__', events: ['message.received'] };
+  for (const [params, found] of [
+    [same, true],
+    [{ ...same, events: ['message.received', 'message.read'] }, false],
+    [{ ...same, channelId: 'chn_1' }, false],
+    [{ ...same, additionalOptions: { pauseDuringHandoff: false } }, false],
+  ]) {
+    const ctx = mockContext({ params, staticData: { subscriptionId: 'whs_1', secret: 's' }, responses: { 'GET /v1/webhook-subscriptions': { data: [existing] } } });
+    assert.equal(await hooks.checkExists.call(ctx), found, JSON.stringify(params));
+  }
+});
+
+test('optional fields: read from the collections, over values saved by 0.1.0', async () => {
+  const run = async (params) => {
+    const ctx = mockContext({ params });
+    await new DeployWizard().execute.call(ctx);
+    return ctx.calls.at(-1);
+  };
+  const send = { resource: 'message', recipient: 'conversation', conversationId: 'cnv_1' };
+  const media = { ...send, operation: 'sendMedia', mediaSource: 'url', mediaUrl: 'https://x/f' };
+  assert.deepEqual((await run({ ...media, mediaType: 'document', caption: 'old', options: { caption: 'new', fileName: 'a.pdf' } })).body.document, { url: 'https://x/f', caption: 'new', filename: 'a.pdf' });
+  assert.equal((await run({ ...media, mediaType: 'audio' })).body.audio.voice, true, 'voice note by default');
+  assert.equal((await run({ ...media, mediaType: 'audio', options: { voice: false } })).body.audio.voice, false);
+  assert.deepEqual((await run({ ...send, operation: 'sendLocation', latitude: 1, longitude: 2, options: { placeName: 'P', address: 'A' } })).body.location, { latitude: 1, longitude: 2, name: 'P', address: 'A' });
+
+  const react = { resource: 'message', operation: 'react', messageId: 'msg_1' };
+  assert.deepEqual((await run(react)).body, { emoji: '👍' });
+  assert.deepEqual((await run({ ...react, additionalFields: { emoji: '' } })).body, { emoji: '' }, 'empty removes the reaction');
+
+  const chat = { resource: 'conversation', conversationId: 'cnv_1' };
+  assert.deepEqual((await run({ ...chat, operation: 'handoff' })).body, { notify_customer: true });
+  assert.deepEqual((await run({ ...chat, operation: 'handoff', additionalFields: { notifyCustomer: false, handoffReason: 'R', handoffMessage: 'unused' } })).body, { notify_customer: false, reason: 'R' });
+  assert.deepEqual((await run({ ...chat, operation: 'history' })).qs, { limit: 20 });
+  assert.deepEqual((await run({ ...chat, operation: 'history', additionalFields: { historyLimit: 5 } })).qs, { limit: 5 });
+  assert.deepEqual((await run({ ...chat, operation: 'release', additionalFields: { agentNote: 'N' } })).body, { note: 'N' });
 });
